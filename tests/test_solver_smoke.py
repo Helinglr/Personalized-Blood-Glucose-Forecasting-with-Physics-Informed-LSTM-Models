@@ -39,3 +39,13 @@ def test_solver_output_contract():
         assert r["visible"] == (r["Conf"] >= CONF_THRESHOLDS["phase2_entry"])
         if r["ISF"] is not None and r["CS"]:
             assert r["ICR"] == pytest.approx(r["ISF"] / r["CS"], abs=0.02)
+
+
+def test_simulator_runs_and_solver_accepts_it():
+    import numpy as np
+    from tipai.validation import draw_truth, evaluate, simulate
+
+    truth = draw_truth(np.random.default_rng(0))
+    raw = simulate(truth, days=14, scenario="ideal", seed=0)
+    out = evaluate(truth, raw)
+    assert list(out["slot"]) == SLOTS
