@@ -1,25 +1,53 @@
-Personalized Blood Glucose Forecasting with Physics-Informed LSTMThis repository contains a high-performance, hybrid decision-support system designed to forecast blood glucose levels for Type 1 Diabetes patients across 30, 60, and 90-minute horizons. Unlike standard "black-box" models, this system integrates physiological priors (Insulin Sensitivity, Carb Ratios, and Circadian Drift) into a deep learning architecture.
+# TipAI
 
-🚀Key Features
-Physiological Solver: A custom-built solver using Bayesian Shrinkage to calculate patient-specific metabolic coefficients (ISF, ICR) from historical "pure events."
-Physics-Informed LSTM: A neural network architecture that processes not just raw sensor data, but also simulated Insulin on Board (IOB) and Carbs on Board (COB) kinetics.
-Delta-Trajectory Learning: Instead of predicting absolute values, the model learns the glucose delta to minimize the "lag" effect common in CGM-based forecasting.
-Quantile Forecasting (P10, P50, P90): Provides probabilistic outcomes to estimate clinical risk, allowing for hypoglycemia/hyperglycemia early warning systems.
-Extended COB Modeling: Simulates the delayed impact of proteins and fats (the "Pizza Effect") through a dual-gamma absorption engine.
-Circadian Awareness: Utilizes Slot Embeddings to account for time-dependent insulin resistance (Dawn Phenomenon, etc.).
+Tip 1 diyabetli bir kişinin kendi CGM, insülin ve karbonhidrat verisinden **zaman dilimi (slot) bazlı ISF, CS ve ICR** değerlerini öğrenen ve glukoz değişimini 90 dakika ilerisi için aralık (P10/P50/P90) olarak tahmin etmeyi deneyen araştırma projesi.
 
-🧠 System Architecture
-The system operates through a two-stage pipeline:
-The Solver Layer: Analyzes glucose response to isolated insulin and carb inputs to stabilize patient metabolic parameters.
-The Deep Learning Layer: A multi-head architecture combining 1D-CNN (for local trend extraction) and LSTM (for long-term temporal dependencies), conditioned on the solver's output.
+> **Uyarı.** Araştırma ve eğitim amaçlıdır, tıbbi cihaz **değildir**. Doz önermez. Klinik kararlar bu çıktılara dayandırılmamalıdır. Parametreler doktor değerleri veya simülasyonla henüz doğrulanmadı.
 
-🛠 Tech StackDeep Learning: TensorFlow / Keras
-Optimization: Scipy (Least Squares)
-Data Processing: Pandas, NumPy, Scikit-learn
-Visualization: Matplotlib (Clinical Dashboard)
+## Hızlı başlangıç
 
-📊 Evaluation Metric
-The model is evaluated using the Mean Absolute Relative Difference (MARD), the gold standard in clinical diabetes research
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
 
+python -m pytest tests            # çözücü duman testi (TensorFlow gerekmez)
+python scripts/run_analysis.py    # data/ içindeki tüm hastalar; TensorFlow gerekir
+```
 
-⚠️ DisclaimerThis software is developed for research and educational purposes only. It is NOT a medical device. Clinical decisions should never be based solely on these predictions.
+Yalnızca çözücüyü denemek için:
+
+```python
+import pandas as pd
+from tipai.preprocessing import preprocess_base
+from tipai.solver import ParameterSolver
+
+df = preprocess_base(pd.read_csv("data/540_ws_training_processed.csv"))
+print(ParameterSolver().analyze(df))
+```
+
+## Depo yapısı
+
+```
+tipai/
+  solver.py         çekirdek: slot bazlı ISF/CS/ICR, Conf skoru, drift, egzersiz/stres taslağı
+  calibration.py    Faz 1 (kalibrasyon) / Faz 2 (aktif) yönetimi, kullanıcı mesajları
+  drivers.py        insülin (IOB) ve karbonhidrat (COB) farmakokinetiği
+  time_context.py   slot tanımı, sin/cos zaman özellikleri
+  preprocessing.py  ham CSV -> çözücü ve LSTM girdileri
+  model.py          PhysicsLSTM (Conv1D + LSTM + slot embedding, kuantil kaybı)
+  pipeline.py       hasta bazlı uçtan uca akış, grafikler
+scripts/run_analysis.py   komut satırı girişi
+tests/                    duman testleri
+data/                     Ohio T1DM işlenmiş CSV'leri (540, 544, 552, 567, 584, 596)
+docs/                     mimari ve durum notları
+legacy/                   Ocak 2026 sürümü (arşiv, kullanılmıyor)
+```
+
+## Belgeler
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modüller, veri akışı, sabitler
+- [docs/DURUM.md](docs/DURUM.md): ne bitti, ne eksik, bilinen sorunlar
+
+## Katkı
+
+Yeni gelen için önerilen okuma sırası: `tipai/solver.py` başlığı ve `analyze` → `_finalize` → `_compute_confidence` → `tipai/calibration.py`. Kodda anılan literatür yorumlarda verilmiştir; sayısal sabitleri değiştirmeden önce kaynağını kontrol edin.
