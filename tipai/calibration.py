@@ -8,7 +8,15 @@ Faz 1 — Kalibrasyon:
   - ISF/ICR/CS değerleri kullanıcıya gösterilmez
   - Sistem doğal düzeltme dozlarını ve öğünleri izler
   - Her slot için Conf skoru hesaplanır
-  - Tüm slotlar Conf ≥ 0.60 olunca Faz 2'ye geçilir
+  - Görünürlük SLOT BAZINDA: Conf ≥ 0.60 olan slotun parametresi gösterilir
+  - Genel sistem 'active' sayılır yalnızca TÜM slotlar active ise (get_overall_phase)
+
+Doktor referansı (başlangıç / kalibrasyon):
+  - UserProfile.initial_params, solver'a önsel olarak verilir (bkz. reference.py);
+    veri azken tahmin referansa yakın kalır, veri arttıkça veriye kayar
+  - Kullanıcı gerektiğinde request_recalibration() ile yeniden kalibrasyon başlatabilir
+    (son N günün verisi, isteğe bağlı yeni doktor değerleriyle)
+  - Referanstan çok sapan tahmin için 'doktorunuzla paylaşın' bilgisi verilir; doz önerisi YOKTUR
 
 Faz 2 — Aktif Kullanım:
   - Parametreler gösterilir
@@ -125,7 +133,55 @@ class CalibrationManager:
         # Düşük Conf uyarıları
         self._check_low_conf_warnings()
 
+        # Referans sapması ve yeniden kalibrasyon bilgisi
+        self._check_reference_divergence(solver_results)
+
         return self._slot_status
+
+    def request_recalibration(self, solver, slots=None, keep_days=14,
+                              new_reference=None, new_source=None):
+        """
+        Kullanıcı/doktor tetikli yeniden kalibrasyon. ParameterSolver.request_recalibration'ı
+        çağırır ve kullanıcıya bilgi mesajı üretir. Ardından solver.analyze() yeniden çalıştırılmalı.
+
+        new_reference: doktorun yeni slot bazlı ISF/CS değerleri (isteğe bağlı)
+        """
+        solver.request_recalibration(slots=slots, keep_days=keep_days,
+                                     new_reference=new_reference, new_source=new_source)
+        if new_reference:
+            self.profile.initial_params = {
+                s: dict(v) for s, v in solver.initial_params.items()}
+            if new_source:
+                self.profile.initial_source = new_source
+                self.initial_conf = INITIAL_CONF_SOURCES.get(new_source, 0.45)
+        slot_tr = {'Morning': 'sabah', 'Afternoon': 'öğle', 'Evening': 'akşam', 'Night': 'gece'}
+        names = ', '.join(slot_tr[s] for s in (slots or self.SLOTS))
+        self._messages.append({
+            'type': 'recalibration_requested',
+            'severity': 'info',
+            'message': (
+                f"Yeniden kalibrasyon başlatıldı ({names}). Son {keep_days} günün verisi "
+                f"kullanılacak; sonuçlar yeterli veri toplanana kadar gösterilmeyebilir. "
+                f"Doktorunuzun güncel değerleri varsa girmeniz sonucu daha güvenilir kılar."
+            ),
+        })
+
+    def _check_reference_divergence(self, solver_results: dict):
+        """Tahmin doktor referansından belirgin saparsa bilgi ver (doz önerisi değildir)."""
+        slot_tr = {'Morning': 'sabah', 'Afternoon': 'öğle', 'Evening': 'akşam', 'Night': 'gece'}
+        for slot in self.SLOTS:
+            r = solver_results.get(slot, {})
+            if r.get('ref_divergence'):
+                self._messages.append({
+                    'type': 'reference_divergence',
+                    'slot': slot,
+                    'severity': 'info',
+                    'message': (
+                        f"{slot_tr[slot].capitalize()} saatlerinde sistemin tahmini, doktorunuzun "
+                        f"verdiği değerden belirgin farklı. Bu bir doz önerisi değildir; "
+                        f"bir sonraki görüşmede doktorunuzla paylaşmanızı öneririz."
+                    ),
+                })
 
     def update_drift_alarms(self, alarm_results: dict):
         """

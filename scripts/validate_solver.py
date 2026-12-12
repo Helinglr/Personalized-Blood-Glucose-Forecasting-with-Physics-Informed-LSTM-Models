@@ -40,7 +40,7 @@ def iob_experiment():
             variants = {"IOB sütunu yok (pipeline'ın şu anki hali)": base,
                         "IOB, InsulinDriver'dan": InsulinDriver().calculate_all(base.copy())}
             for name, df in variants.items():
-                r = ParameterSolver().analyze(df)
+                r = ParameterSolver(conf_mode='legacy').analyze(df)
                 for s in SLOTS:
                     if r[s]["ISF"] is None or r[s]["data_tier"] != "full":
                         continue
@@ -53,7 +53,7 @@ def iob_experiment():
 
 
 def main():
-    d = run_study(n_sims=N_SIMS, days=DAYS)
+    d = run_study(n_sims=N_SIMS, days=DAYS, conf_mode='legacy')
     d["found"] = d.isf_est.notna()
     f = d[d.found].copy()
     f["ae"], f["ce"] = f.isf_rel_err.abs(), f.cs_rel_err.abs()

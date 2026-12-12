@@ -152,7 +152,7 @@ def evaluate(truth, raw, **solver_kwargs):
     return pd.DataFrame(rows)
 
 
-def run_study(scenarios=("ideal", "noisy", "mismatch"), behaviors=("regular", "spaced"), n_sims=20, days=60, seed=0):
+def run_study(scenarios=("ideal", "noisy", "mismatch"), behaviors=("regular", "spaced"), n_sims=20, days=60, seed=0, **solver_kwargs):
     """Çok sayıda rastgele 'hasta' üzerinde geri kazanım hatasını toplar."""
     out = []
     for sc in scenarios:
@@ -161,7 +161,7 @@ def run_study(scenarios=("ideal", "noisy", "mismatch"), behaviors=("regular", "s
                 rng = np.random.default_rng(seed * 10_000 + k)
                 truth = draw_truth(rng)
                 raw = simulate(truth, days=days, scenario=sc, seed=seed * 10_000 + k, behavior=bh)
-                df = evaluate(truth, raw)
+                df = evaluate(truth, raw, **solver_kwargs)
                 df["scenario"], df["behavior"], df["sim"] = sc, bh, k
                 out.append(df)
     d = pd.concat(out, ignore_index=True)

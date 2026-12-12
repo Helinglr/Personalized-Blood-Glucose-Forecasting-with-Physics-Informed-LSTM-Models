@@ -24,6 +24,9 @@ from scipy.optimize import least_squares
 from scipy.stats import ttest_ind
 from enum import Enum
 
+from .reference import (REFERENCE_REL_SD, DIVERGENCE_THRESHOLD, prior_sd,
+                        shrink, conf_from_se)
+
 
 # ─────────────────────────────────────────────
 # Sabitler
@@ -128,10 +131,24 @@ class ParameterSolver:
     # Percival et al. 2011 — drift'i sınırlı tutmak identifiability'i korur
     DRIFT_UNEXPLAINED_BOUND = 1.5
 
-    def __init__(self, tau_days=14, initial_source='doctor_estimate', initial_params=None):
+    def __init__(self, tau_days=14, initial_source='doctor_estimate', initial_params=None,
+                 conf_mode='posterior', n_boot=60, carb_free_steps=36, seed=0):
+        """
+        conf_mode      : 'posterior' (bootstrap + referans büzülmesi; yeni, varsayılan)
+                         veya 'legacy' (eski n/(n+10)·1/(1+CV) formülü; karşılaştırma için)
+        n_boot         : bootstrap tekrar sayısı (posterior modunda)
+        carb_free_steps: düzeltme dozu çevresinde karbonhidratsız pencere (adım; 36 = ±3 saat)
+        seed           : bootstrap tohumu (tekrarlanabilirlik)
+        """
         self.tau = tau_days * 288          # adım cinsinden (288 adım = 1 gün, 5 dk aralık)
+        self.initial_source = initial_source
         self.initial_conf = INITIAL_CONF_SOURCES.get(initial_source, 0.45)
         self.initial_params = initial_params or {}
+        self.conf_mode = conf_mode
+        self.n_boot = n_boot
+        self.carb_free_steps = carb_free_steps
+        self._rng = np.random.default_rng(seed)
+        self._recal = None                 # bekleyen yeniden kalibrasyon isteği
 
         # Her slot için kalibrasyon durumu
         self._slot_state = {
@@ -177,10 +194,18 @@ class ParameterSolver:
             df = self._inject_stress_factor(df, stress_log)
 
         # Slot bazlı çözüm
+        recal = self._recal or {}
+        df['_pos'] = np.arange(len(df))   # indeks tipinden bağımsız konum (yeniden kalibrasyon penceresi)
         raw_results = {}
         for slot in self.SLOTS:
             slot_df = df[df['slot'] == slot].copy()
+            if slot in recal.get('slots', ()):
+                # Yeniden kalibrasyon: yalnızca son keep_days günün verisi
+                slot_df = slot_df[slot_df['_pos'] >= len(df) - recal['keep_days'] * 288]
             raw_results[slot] = self._solve_slot(slot, slot_df)
+            if slot in recal.get('slots', ()):
+                raw_results[slot]['recalibrated'] = True
+        self._recal = None
 
         # Circadian smoothing — komşu slotlardan fizyolojik düzeltme
         smoothed = self._apply_circadian_smoothing(raw_results)
@@ -189,6 +214,51 @@ class ParameterSolver:
         final = self._finalize(smoothed)
 
         return final
+
+    def set_reference(self, params, source=None):
+        """
+        Doktor/kişi referansını (slot bazlı ISF/CS) ayarlar veya günceller.
+
+            solver.set_reference({'Morning': {'ISF': 30, 'CS': 3.0}, ...}, source='doctor_monitored')
+
+        İsteğe bağlı: slot başına 'ISF_sd'/'CS_sd' (göreli belirsizlik) ve 'source'.
+        Sonraki analyze() çağrısında önsel olarak kullanılır.
+        """
+        self.initial_params = {s: dict(v) for s, v in (params or {}).items()}
+        if source:
+            self.initial_source = source
+            self.initial_conf = INITIAL_CONF_SOURCES.get(source, 0.45)
+        self._load_initial_params()
+
+    def request_recalibration(self, slots=None, keep_days=14, new_reference=None,
+                              new_source=None):
+        """
+        Kullanıcı/doktor tetikli yeniden kalibrasyon. Sonraki analyze() çağrısında:
+          - seçilen slotlarda yalnızca SON keep_days günün verisi kullanılır
+            (eski dönemin verisi, örn. ilaç/yaşam değişikliği öncesi, bırakılır);
+          - new_reference verilirse önsel olarak o kullanılır (doktorun yeni değerleri);
+            verilmezse bu slotların önseli KALDIRILIR ve tahmin yalnızca veriden gelir.
+
+        Güvenlik: Bu bir parametre tahmini işlemidir; doz önerisi üretmez. Az veriyle
+        yapılan yeniden kalibrasyonun Conf'u düşük çıkar ve sonuç Faz 1'de (gizli) kalır.
+        """
+        slots = list(slots) if slots else list(self.SLOTS)
+        bad = [x for x in slots if x not in self.SLOTS]
+        if bad:
+            raise ValueError(f"Bilinmeyen slot: {bad}")
+        if new_reference:
+            merged = {s: dict(v) for s, v in self.initial_params.items()}
+            for sl, v in new_reference.items():
+                merged[sl] = dict(v)
+            self.set_reference(merged, source=new_source)
+        else:
+            for sl in slots:
+                self.initial_params.pop(sl, None)
+        for sl in slots:
+            st = self._slot_state[sl]
+            st['phase'] = CalibrationPhase.PHASE_1
+            st['Conf'] = self.initial_conf
+        self._recal = {'slots': set(slots), 'keep_days': int(keep_days)}
 
     def get_phase_status(self):
         """Her slot için kalibrasyon fazı ve conf skorunu döndürür."""
@@ -260,6 +330,11 @@ class ParameterSolver:
 
         t = UPDATE_THRESHOLDS
 
+        # Posterior modu + referans varsa: veri az da olsa büzülme ile tek yoldan çöz.
+        # (Veri yoksa sonsul = referans, Conf = referansın belirsizliği.)
+        if self.conf_mode == 'posterior' and self._prior_for(slot):
+            return self._solve_combined(slot, correction_events, mixed_events)
+
         # ── Katman 1: Birleşik sistem ──
         if (n_corr >= t['ISF']['min_correction'] and
                 n_mixed >= t['CS']['min_mixed']):
@@ -269,8 +344,9 @@ class ParameterSolver:
         if (n_corr >= t['ISF']['min_correction_fallback'] or
                 n_mixed >= t['CS']['min_mixed_fallback']):
             result = self._solve_combined(slot, correction_events, mixed_events)
-            # Veri azlığı nedeniyle Conf penaltısı
-            result['Conf'] *= 0.7
+            # Veri azlığı nedeniyle Conf penaltısı (yalnızca legacy; posterior zaten yansıtır)
+            if self.conf_mode == 'legacy':
+                result['Conf'] *= 0.7
             result['data_tier'] = 'fallback'
             return result
 
@@ -280,6 +356,94 @@ class ParameterSolver:
         return self._get_initial_or_nan(slot)
 
     def _solve_combined(self, slot, correction_events, mixed_events):
+        """
+        Birleşik sistem: ISF düzeltme dozlarından, CS karışık öğünlerden.
+
+        conf_mode='legacy'   : eski davranış (referans yalnızca NaN yedeği).
+        conf_mode='posterior': bootstrap belirsizliği + doktor referansıyla büzülme;
+                               Conf bu sonsul belirsizlikten üretilir.
+        """
+        if self.conf_mode == 'legacy':
+            return self._solve_combined_legacy(slot, correction_events, mixed_events)
+
+        prior = self._prior_for(slot)
+        src = self._effective_source(slot)
+        n_c, n_m = len(correction_events), len(mixed_events)
+
+        isf_d, _ = self._solve_isf_from_corrections(correction_events)
+        # CS'nin IOB düzeltmesi için ISF gerekir: veri yoksa referanstan
+        isf_for_cs = isf_d if np.isfinite(isf_d) else (prior.get('ISF') if prior else np.nan)
+        cs_d, tau_est = self._solve_cs_from_mixed(mixed_events, isf_for_cs)
+
+        # ── Bootstrap: ISF ve CS belirsizliği birlikte (ISF belirsizliği CS'ye taşınır) ──
+        isf_b, cs_b = [], []
+        for _ in range(self.n_boot):
+            ci = self._rng.integers(0, n_c, n_c) if n_c >= 3 else None
+            mi = self._rng.integers(0, n_m, n_m) if n_m >= 3 else None
+            ib = np.nan
+            if ci is not None:
+                ib, _ = self._solve_isf_from_corrections([correction_events[i] for i in ci])
+            if np.isfinite(ib):
+                isf_b.append(np.log(ib))
+            ib_cs = ib if np.isfinite(ib) else isf_for_cs
+            if mi is not None and np.isfinite(ib_cs):
+                cb, _ = self._solve_cs_from_mixed([mixed_events[i] for i in mi], ib_cs)
+                if np.isfinite(cb):
+                    cs_b.append(np.log(cb))
+        isf_se = float(np.std(isf_b, ddof=1)) if len(isf_b) >= 10 else np.nan
+        cs_se = float(np.std(cs_b, ddof=1)) if len(cs_b) >= 10 else np.nan
+
+        # ── Referansla büzülme ──
+        def merge(key, est, se, bounds):
+            if prior and prior.get(key):
+                mean, post_se = shrink(est, se, prior[key], prior_sd(prior, key, src))
+            else:
+                mean, post_se = (est, se)
+            if mean is None or not np.isfinite(mean):
+                return None, np.nan, est
+            return float(np.clip(mean, *bounds)), post_se, est
+
+        isf, isf_post_se, _ = merge('ISF', isf_d, isf_se, self.ISF_BOUNDS)
+        cs, cs_post_se, _ = merge('CS', cs_d, cs_se, self.CS_BOUNDS)
+
+        # Referans da veri de yoksa: eski yedekler (CS=3.0)
+        if cs is None:
+            cs = float(np.clip(self._get_initial_cs(slot), *self.CS_BOUNDS))
+            tau_est = 90.0
+            cs_post_se = np.nan
+        if isf is None:
+            # ISF'i hiçbir yoldan bilmiyoruz: çağıran taraf (smoothing) komşudan doldurur
+            return {**self._get_initial_or_nan(slot), 'n_correction': n_c, 'n_mixed': n_m}
+
+        drift = self._estimate_unexplained_drift(correction_events, mixed_events, isf, cs)
+
+        ses = [x for x in (isf_post_se, cs_post_se) if x is not None and np.isfinite(x)]
+        # Zayıf halka: iki parametreden belirsiz olan Conf'u belirler.
+        # Biri hiç tahmin edilemediyse (se yok) Conf düşük tutulur.
+        worst = max(ses) if len(ses) == 2 else (max(ses) + 0.25 if ses else 0.8)
+        conf = conf_from_se(worst)
+        self._slot_state[slot]['Conf'] = conf
+
+        used_prior = bool(prior and (prior.get('ISF') or prior.get('CS')))
+        return {
+            'ISF': isf,
+            'ISF_std': float(isf_se) if np.isfinite(isf_se) else None,
+            'ISF_data': float(isf_d) if np.isfinite(isf_d) else None,
+            'CS': cs,
+            'CS_data': float(cs_d) if np.isfinite(cs_d) else None,
+            'ISF_log_se': float(isf_post_se) if np.isfinite(isf_post_se) else None,
+            'CS_log_se': float(cs_post_se) if np.isfinite(cs_post_se) else None,
+            'tau_min': float(np.clip(tau_est, 30.0, 180.0)),
+            'Drift': float(drift),
+            'Conf': float(conf),
+            'n_correction': n_c,
+            'n_mixed': n_m,
+            'data_tier': 'full' if (n_c >= 5 and n_m >= 5) else 'fallback',
+            'reference_used': used_prior,
+        }
+
+    def _solve_combined_legacy(self, slot, correction_events, mixed_events):
+
         """
         Birleşik overdetermined sistem:
           Denklem Tipi 1 (düzeltme dozları): Δg = -ISF × bolus + drift
@@ -445,7 +609,7 @@ class ParameterSolver:
         events = []
 
         # Pencere boyutları (adım cinsinden, 1 adım = 5 dk)
-        CARB_WINDOW = 36    # ±3 saat = 36 adım
+        CARB_WINDOW = self.carb_free_steps  # varsayılan ±3 saat = 36 adım
         IOB_WINDOW = 48     # önceki 4 saat = 48 adım
         NADIR_WINDOW = 36   # 180 dk nadir penceresi
 
@@ -773,6 +937,12 @@ class ParameterSolver:
             nxt = slots[(i + 1) % n]
 
             curr_has_data = results[curr]['ISF'] is not None
+            if results[curr].get('reference_used') and curr_has_data:
+                # Referansla büzülmüş slot: komşu karışımı Bayesyen birleşimi bozar
+                continue
+            if results[curr].get('data_tier') == 'initial_only' and curr_has_data:
+                # Yalnızca doktor referansı var: komşularla karıştırma (referans bozulmasın)
+                continue
             prev_isf = results[prev]['ISF']
             nxt_isf = results[nxt]['ISF']
 
@@ -854,7 +1024,17 @@ class ParameterSolver:
                 'n_mixed': r.get('n_mixed', 0),
                 # Sistem dışarıya parametreleri sadece Faz 2'de gösterir
                 'visible': phase == CalibrationPhase.PHASE_2,
+                'recalibrated': bool(r.get('recalibrated', False)),
             }
+            # Doktor referansından ne kadar sapıldığı (yalnızca bilgi; doz önerisi değildir)
+            ref = self._prior_for(slot)
+            if ref:
+                for key, val in (('ISF', isf), ('CS', cs)):
+                    if ref.get(key) and val is not None:
+                        d = (val - ref[key]) / ref[key]
+                        final[slot][f'{key}_vs_ref'] = round(float(d), 3)
+                        if abs(d) > DIVERGENCE_THRESHOLD and r.get('data_tier') in ('full', 'fallback'):
+                            final[slot]['ref_divergence'] = True
 
         return final
 
@@ -916,11 +1096,23 @@ class ParameterSolver:
             'ICR': None,
             'tau_min': init.get('tau_min', 90.0),
             'Drift': 0.0,
-            'Conf': self.initial_conf * 0.5,  # Katman 3 penaltısı
+            'Conf': (conf_from_se(prior_sd(init, 'ISF', self._effective_source(slot)))
+                     if (self.conf_mode == 'posterior' and init.get('ISF'))
+                     else self.initial_conf * 0.5),  # legacy: Katman 3 penaltısı
             'data_tier': 'initial_only',
             'n_correction': 0,
             'n_mixed': 0,
         }
+
+    def _prior_for(self, slot):
+        """Slotun doktor/kişi referansı ({'ISF','CS',...}); yoksa None."""
+        p = self.initial_params.get(slot)
+        return p if p and (p.get('ISF') or p.get('CS')) else None
+
+    def _effective_source(self, slot):
+        """Referansın güvenilirlik kaynağı; slot bazında geçersiz kılınabilir."""
+        p = self.initial_params.get(slot, {})
+        return p.get('source', self.initial_source)
 
     def _get_initial_cs(self, slot):
         """Slot için başlangıç CS değeri. Yoksa klinik ortalama."""

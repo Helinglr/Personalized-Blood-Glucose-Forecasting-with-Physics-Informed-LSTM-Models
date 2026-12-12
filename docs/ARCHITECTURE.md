@@ -21,9 +21,13 @@ ISF düzeltme bolusu olaylarından, CS karışık öğünlerden ayrı denklemler
 
 **Conf skoru.** `n_total = n_correction + 0,7·n_mixed`; veri bileşeni `n_total/(n_total+10)`; belirsizlik bileşeni `1/(1+CV)`; çarpılır, `min(n_total/15,1)` ağırlığıyla başlangıç güveniyle karıştırılır.
 
+**Doktor referansı ve yeni Conf (varsayılan, `conf_mode='posterior'`).** `initial_params={'Morning': {'ISF': 30, 'CS': 3.0, 'ISF_sd': 0.2}, ...}` önsel olarak alınır (`reference.py`); veri tahmini bootstrap'la (`n_boot=60`) belirsizlik üretir, ikisi log uzayında kesinlik ağırlıklı birleştirilir. Conf = `exp(−max(ISF_se, CS_se)/0,25)`. Referans sapması (`ISF_vs_ref`, `CS_vs_ref`, `ref_divergence` eşik %30) çıktıya yazılır. `conf_mode='legacy'` eski formülü korur. Yedek referans: `reference.walsh_reference(tdd, kilo)`.
+
+**Yeniden kalibrasyon.** `solver.request_recalibration(slots=None, keep_days=14, new_reference=None)`: seçilen slotlarda yalnızca son `keep_days` gün kullanılır; `new_reference` yoksa o slotların önseli kaldırılır. Sonraki `analyze()` çağrısında uygulanır, tek seferliktir, çıktıda `recalibrated=True`. Doğrulama sonucu: yeni doktor değeri olmadan kısa pencere hatayı artırıyor (bkz. DURUM.md).
+
 **Sabitler.** Başlangıç güveni: `rule_1800` 0,25, `doctor_estimate` 0,45, `self_monitored` 0,55, `doctor_monitored` 0,65. Eşikler: Faz 2 girişi 0,60, yeniden kalibrasyon uyarısı 0,40, kritik 0,20.
 
-**calibration.py.** `UserProfile`, `CalibrationStatus`, `CalibrationManager`. Faz 1'de parametreler gizli, Faz 2'de görünür.
+**calibration.py.** `UserProfile`, `CalibrationStatus`, `CalibrationManager` (+ `request_recalibration`, referans sapması mesajı). Görünürlük slot bazındadır (Conf ≥ 0,60); genel sistem yalnızca tüm slotlar aktifse 'active' sayılır.
 
 **drivers.py.** `InsulinDriver` (gamma tabanlı etki eğrisi, varsayılan süre 300 dk, zirve 75 dk) ve `CarbsDriver`.
 

@@ -30,7 +30,8 @@ print(ParameterSolver().analyze(df))
 ```
 tipai/
   solver.py         çekirdek: slot bazlı ISF/CS/ICR, Conf skoru, drift, egzersiz/stres taslağı
-  calibration.py    Faz 1 (kalibrasyon) / Faz 2 (aktif) yönetimi, kullanıcı mesajları
+  calibration.py    Faz 1 (kalibrasyon) / Faz 2 (aktif) yönetimi, yeniden kalibrasyon, kullanıcı mesajları
+  reference.py      doktor referansı (önsel), Bayesyen büzülme, Conf dönüşümü
   drivers.py        insülin (IOB) ve karbonhidrat (COB) farmakokinetiği
   time_context.py   slot tanımı, sin/cos zaman özellikleri
   preprocessing.py  ham CSV -> çözücü ve LSTM girdileri
@@ -47,6 +48,8 @@ legacy/                   Ocak 2026 sürümü (arşiv, kullanılmıyor)
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modüller, veri akışı, sabitler
 - [docs/DURUM.md](docs/DURUM.md): ne bitti, ne eksik, bilinen sorunlar
+- [docs/LITERATUR.md](docs/LITERATUR.md): parametre tespiti, referans değerleri ve yeniden kalibrasyon için literatür taraması
+- [docs/VALIDATION.md](docs/VALIDATION.md) ve [docs/VALIDATION_REFERANS.md](docs/VALIDATION_REFERANS.md): sentetik doğrulama sonuçları
 
 ## Katkı
 
