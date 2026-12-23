@@ -91,7 +91,8 @@ def plot_patient_results(pid, res, solver_results):
 
 def analyze_patient(pid, train_f, test_f,
                     initial_source='doctor_estimate',
-                    initial_params=None):
+                    initial_params=None,
+                    force_lstm=False, epochs=50):
     """
     Tek hasta için tam analiz pipeline'ı.
 
@@ -165,7 +166,7 @@ def analyze_patient(pid, train_f, test_f,
 
         # Genel faz durumu
         overall = manager.get_overall_phase()
-        if overall == 'calibration':
+        if overall == 'calibration' and not force_lstm:
             print(f"\n  📊 Sistem Faz 1 (Kalibrasyon) — Parametreler henüz gösterilmiyor")
             print(f"  LSTM eğitimi başlatılamaz (yeterli veri yok).")
             return None
@@ -174,19 +175,19 @@ def analyze_patient(pid, train_f, test_f,
         print(f"\n  [2/4] LSTM verisi hazırlanıyor...")
         scaler = MinMaxScaler()
         df_lstm_tr = preprocess_for_lstm(
-            raw_train, solver_results, scaler=scaler, fit=True)
+            df_train, solver_results, scaler=scaler, fit=True)
         df_lstm_ts = preprocess_for_lstm(
-            raw_test, solver_results, scaler=scaler, fit=False)
+            df_test, solver_results, scaler=scaler, fit=False)
 
         ai = PhysicsLSTM()
         X_tr, y_tr, w_tr = ai.prepare_data(df_lstm_tr)
         X_ts, y_ts, w_ts = ai.prepare_data(df_lstm_ts)
 
-        print(f"  [3/4] LSTM eğitimi (50 epoch)...")
+        print(f"  [3/4] LSTM eğitimi ({epochs} epoch)...")
         ai.model.fit(
             X_tr, y_tr,
             sample_weight=w_tr,
-            epochs=50,
+            epochs=epochs,
             batch_size=32,
             verbose=0,
             validation_split=0.1,
@@ -249,11 +250,18 @@ def analyze_patient(pid, train_f, test_f,
 # Ana Giriş Noktası
 # ─────────────────────────────────────────────
 
-def main():
+def main(argv=None):
     """
     data/ klasöründeki tüm hastaları analiz eder.
     Dosya adı formatı: {pid}_*training*.csv ve {pid}_*testing*.csv
     """
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--force-lstm", action="store_true",
+                    help="Kalibrasyon kapısını atla (yalnızca LSTM hattını denemek için)")
+    ap.add_argument("--epochs", type=int, default=50)
+    ap.add_argument("--only", default=None, help="Yalnızca bu hasta kimliği")
+    args = ap.parse_args(argv)
     all_files = glob.glob(os.path.join(DATA_FOLDER, "*.csv"))
     pids = sorted({
         os.path.basename(f).split('-')[0].split('_')[0]
@@ -263,6 +271,8 @@ def main():
     print(f"Bulunan hastalar: {pids}")
 
     for pid in pids:
+        if args.only and pid != args.only:
+            continue
         train_f = next(
             (f for f in all_files if pid in f and "train" in f.lower()), None
         )
@@ -277,6 +287,7 @@ def main():
         analyze_patient(
             pid, train_f, test_f,
             initial_source='doctor_estimate',
+            force_lstm=args.force_lstm, epochs=args.epochs,
             # initial_params örneği:
             # initial_params={
             #     "Morning":   {"ISF": 30.0, "CS": 3.5},

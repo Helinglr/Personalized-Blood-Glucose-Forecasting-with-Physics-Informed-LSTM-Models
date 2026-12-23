@@ -38,7 +38,7 @@ Sentetik doğrulamanın söylediği (80 hasta/yöntem; simülatör ve "doktor ha
 7. Gerçek veride (Ohio T1DM) doktor değeri olmadan davranışı gözle; sentetik sonuçlar bunun yerine geçmez
 
 ## Eksik / doğrulanmamış
-- LSTM'in uçtan uca eğitimi ve testi bu yeniden yapılanmadan sonra çalıştırılmadı (ortamda TensorFlow yoktu). Raporlanmış MARD/RMSE yok
+- LSTM hattı 2026-12-23'te hasta 540'ta 2 epoch'luk duman testiyle uçtan uca çalıştırıldı (`python scripts/run_analysis.py --force-lstm --epochs 2 --only 540`). Bu bir performans ölçümü değildir; 50 epoch'luk tam eğitim ve raporlanmış MARD/RMSE yok. Duman testinde bulunan hata düzeltildi (`preprocess_for_lstm`'e ham veri gidiyordu). Varsayılan çalıştırmada kalibrasyon kapısı açılmadığı için LSTM'e bu verilerle hiçbir hasta ulaşmıyor; `--force-lstm` kapıyı yalnızca denemek için atlar
 - Parametreler gerçek doktor değerleriyle doğrulanmadı; yalnızca bilinen parametreli simülasyonla (docs/VALIDATION.md, docs/VALIDATION_REFERANS.md) denendi
 - Egzersiz ve stres fonksiyonları gerçek kayıtla denenmedi; kod yorumunda T1DEXI 2023'e dayandırılan sayılar birincil kaynaktan doğrulanmadı
 - 552 test dosyası boş; 544'te düzeltme dozu olmadığından ISF hesaplanamıyor
