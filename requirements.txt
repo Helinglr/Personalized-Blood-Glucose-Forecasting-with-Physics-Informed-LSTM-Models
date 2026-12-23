@@ -1,0 +1,11 @@
+# Sürümler sabitlenmedi: projede bugüne kadar sürüm kaydı tutulmadı.
+# Çözücü (tipai.solver, tipai.calibration, tipai.preprocessing) yalnızca ilk dört paketi ister.
+numpy
+pandas
+scipy
+scikit-learn
+# LSTM eğitimi ve grafikler için:
+tensorflow
+matplotlib
+# Testler için:
+pytest
